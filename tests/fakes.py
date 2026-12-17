@@ -1289,8 +1289,16 @@ CORE = "urn:ietf:params:jmap:core"
 MAIL = "urn:ietf:params:jmap:mail"
 SUBMISSION = "urn:ietf:params:jmap:submission"
 SHARES = "urn:apache:james:params:jmap:mail:shares"
+LABELS = "com:linagora:params:jmap:labels"
+FILTER = "com:linagora:params:jmap:filter"
 # The capability a method needs beyond core and mail, as James checks it
-NEEDS = {"Identity/get": SUBMISSION}
+NEEDS = {
+    "Identity/get": SUBMISSION,
+    "Label/get": LABELS,
+    "Label/set": LABELS,
+    "Filter/get": FILTER,
+    "Filter/set": FILTER,
+}
 
 MMAUDET = email_of("mmaudet")
 # mmaudet's own mailboxes, as TMail creates them
@@ -1337,6 +1345,15 @@ class StoredMailbox:
     owner: str
     jmap: dict[str, Any]
     shared_with: set[str] = field(default_factory=set)
+
+
+@dataclass
+class StoredLabel:
+    """A label in TMail: whose it is, and what Label/get gives of it. Its keyword is what an email
+    carries to have the label, which is not its name."""
+
+    owner: str
+    jmap: dict[str, Any]
 
 
 @dataclass
@@ -1448,6 +1465,15 @@ class FakeTMail:
         self.refused_updates: dict[str, str] = {}
         """The type of the error Email/set answers the update of each of these emails with, by
         id, when a test says so: of several emails, TMail may refuse some and move the others."""
+        self.labels: dict[str, StoredLabel] = {}
+        """The labels of all users, by id."""
+        self.filter_rules: dict[str, list[dict[str, Any]]] = {}
+        """The rules of each user's filter singleton, by username, as Filter/set stored them."""
+        self.filter_states: dict[str, int] = {}
+        """The state of each user's filter, by username: Filter/set counts it up."""
+        self.filter_races: list[list[dict[str, Any]]] = []
+        """Rules that another client adds, before each of the next Filter/set calls, which makes
+        that call's ifInState stale: it answers stateMismatch. Each entry is one such client."""
         self.sessions = 0
         """How many times the session was read."""
         self.calls: list[MethodCall] = []
@@ -1498,10 +1524,18 @@ class FakeTMail:
             for owner in self.delegations.get(username, [])
         } | {account_of(username): {"name": username, "isPersonal": True, "isReadOnly": False}}
         session = {
-            "capabilities": {CORE: {}, MAIL: {}, SUBMISSION: {}, SHARES: {}},
+            "capabilities": {
+                CORE: {},
+                MAIL: {},
+                SUBMISSION: {},
+                SHARES: {},
+                LABELS: {"version": 2},
+                FILTER: {"version": 2},
+            },
             "accounts": accounts,
             "primaryAccounts": {
-                capability: account_of(username) for capability in (CORE, MAIL, SUBMISSION)
+                capability: account_of(username)
+                for capability in (CORE, MAIL, SUBMISSION, LABELS, FILTER)
             },
             "username": username,
             # TMail's public address, which the contracts do not go through
@@ -1566,6 +1600,16 @@ class FakeTMail:
             return answer | self._identities(owner, arguments)
         if name == "Email/set":
             return answer | self._set(owner, arguments)
+        if name == "Mailbox/set":
+            return answer | self._set_mailboxes(owner, arguments)
+        if name == "Label/get":
+            return answer | self._get_labels(owner, arguments)
+        if name == "Label/set":
+            return answer | self._set_labels(owner, arguments)
+        if name == "Filter/get":
+            return answer | self._get_filter(owner, arguments)
+        if name == "Filter/set":
+            return answer | self._set_filter(owner, arguments)
         raise MethodError("unknownMethod")
 
     def _readable(self, email: dict[str, Any], owner: str, shares: bool = True) -> bool:
@@ -1756,12 +1800,38 @@ class FakeTMail:
                 not_updated[email_id] = {"type": "notFound"}
             elif (refused := self.refused_update or self.refused_updates.get(email_id)) is not None:
                 not_updated[email_id] = {"type": refused}
-            elif (mailbox_ids := self._patched(email["mailboxIds"], patch, owner)) is None:
+            elif (keywords := self._keywords_patched(email["keywords"], patch)) is None or (
+                mailbox_ids := self._patched(
+                    email["mailboxIds"],
+                    {path: value for path, value in patch.items() if "keywords/" not in path},
+                    owner,
+                )
+            ) is None:
                 not_updated[email_id] = {"type": "invalidPatch"}
             else:
                 email["mailboxIds"] = mailbox_ids
+                email["keywords"] = keywords
                 updated[email_id] = None
         return updated, not_updated
+
+    @staticmethod
+    def _keywords_patched(
+        keywords: dict[str, bool], patch: dict[str, Any]
+    ) -> dict[str, bool] | None:
+        """The keywords of an email once patched, as James does: keywords/<keyword> set to true,
+        or to null to take it away; None for any other value."""
+        patched = dict(keywords)
+        for path, value in patch.items():
+            keyword = path.removeprefix("keywords/")
+            if keyword == path:
+                continue
+            if not keyword or value not in (True, None):
+                return None
+            if value is True:
+                patched[keyword] = True
+            else:
+                patched.pop(keyword, None)
+        return patched
 
     def _patched(
         self, mailbox_ids: dict[str, bool], patch: dict[str, Any], owner: str
@@ -1785,6 +1855,156 @@ class FakeTMail:
             for mailbox in patched
         )
         return patched if patched and readable else None
+
+    def _set_mailboxes(self, owner: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Mailbox/set, which creates mailboxes only here: James refuses a name the parent has
+        already, and a parent that is not the user's own."""
+        if not set(arguments) <= {"accountId", "create"}:
+            raise MethodError("invalidArguments")
+        created: dict[str, Any] = {}
+        not_created: dict[str, Any] = {}
+        for creation_id, mailbox in (arguments.get("create") or {}).items():
+            parent = mailbox.get("parentId")
+            siblings = {
+                stored.jmap["name"].casefold()
+                for stored in self.mailboxes.values()
+                if stored.owner == owner and stored.jmap.get("parentId") == parent
+            }
+            own = parent is None or (
+                parent in self.mailboxes and self.mailboxes[parent].owner == owner
+            )
+            name = mailbox.get("name")
+            if not set(mailbox) <= {"name", "parentId"} or not isinstance(name, str) or not name:
+                not_created[creation_id] = {"type": "invalidArguments"}
+            elif not own:
+                not_created[creation_id] = {"type": "invalidProperties", "properties": ["parentId"]}
+            elif name.casefold() in siblings:
+                not_created[creation_id] = {"type": "invalidArguments"}
+            else:
+                mailbox_id = f"mbx-created-{len(self.mailboxes) + 1}"
+                self.mailboxes[mailbox_id] = StoredMailbox(
+                    owner,
+                    {
+                        "name": name,
+                        "parentId": parent,
+                        "role": None,
+                        "totalEmails": 0,
+                        "unreadEmails": 0,
+                    },
+                )
+                created[creation_id] = {"id": mailbox_id, "totalEmails": 0, "unreadEmails": 0}
+        return {
+            "oldState": "0",
+            "newState": "1",
+            "created": created or None,
+            "notCreated": not_created or None,
+        }
+
+    def _get_labels(self, owner: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Label/get: the user's own labels, with the properties asked for, or all of them."""
+        own = {
+            label_id: label.jmap | {"id": label_id}
+            for label_id, label in self.labels.items()
+            if label.owner == owner
+        }
+        wanted = list(own) if arguments.get("ids") is None else arguments["ids"]
+        properties = arguments.get("properties")
+        return {
+            "list": [
+                {
+                    key: value
+                    for key, value in own[label_id].items()
+                    if properties is None or key in {"id", *properties}
+                }
+                for label_id in wanted
+                if label_id in own
+            ],
+            "notFound": [label_id for label_id in wanted if label_id not in own],
+        }
+
+    def _set_labels(self, owner: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Label/set, which creates labels only here, as James does: a display name that is not
+        blank, of 255 characters at most, a color as #rrggbb, and the keyword it sets."""
+        if not set(arguments) <= {"accountId", "create"}:
+            raise MethodError("invalidArguments")
+        created: dict[str, Any] = {}
+        not_created: dict[str, Any] = {}
+        for creation_id, label in (arguments.get("create") or {}).items():
+            name, color = label.get("displayName"), label.get("color")
+            if (
+                not set(label) <= {"displayName", "color", "description"}
+                or not isinstance(name, str)
+                or not name.strip()
+                or len(name) > 255
+                or (color is not None and not re.fullmatch(r"#[0-9A-Fa-f]{6}", str(color)))
+            ):
+                not_created[creation_id] = {"type": "invalidArguments"}
+                continue
+            label_id = f"lbl-created-{len(self.labels) + 1}"
+            keyword = f"kw-created-{len(self.labels) + 1}"
+            self.labels[label_id] = StoredLabel(
+                owner,
+                {
+                    "displayName": name,
+                    "keyword": keyword,
+                    "color": color,
+                    "description": label.get("description"),
+                    "readOnly": False,
+                },
+            )
+            created[creation_id] = {"id": label_id, "keyword": keyword}
+        return {"newState": "1", "created": created or None, "notCreated": not_created or None}
+
+    def _get_filter(self, owner: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Filter/get: the one filter of the user, whose id is singleton, with each rule's first
+        condition as condition too, as James gives them."""
+        if arguments.get("ids") not in (None, ["singleton"]):
+            return {"list": [], "notFound": arguments["ids"]}
+        rules = [
+            rule | {"condition": rule["conditionGroup"]["conditions"][0]}
+            for rule in self.filter_rules.get(owner, [])
+        ]
+        return {
+            "state": str(self.filter_states.get(owner, 0)),
+            "list": [{"id": "singleton", "rules": rules}],
+            "notFound": [],
+        }
+
+    def _set_filter(self, owner: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Filter/set, which updates the singleton with all its rules, as James does: ifInState is
+        checked against the state, a rule that carries condition must carry it as its first
+        condition, and rule ids are unique. Another client may have changed the rules first, when
+        a test says so."""
+        if not set(arguments) <= {"accountId", "ifInState", "update"}:
+            raise MethodError("invalidArguments")
+        if self.filter_races:
+            self.filter_rules.setdefault(owner, []).extend(self.filter_races.pop(0))
+            self.filter_states[owner] = self.filter_states.get(owner, 0) + 1
+        old = str(self.filter_states.get(owner, 0))
+        if arguments.get("ifInState", old) != old:
+            raise MethodError("stateMismatch")
+        update = arguments.get("update") or {}
+        if set(update) != {"singleton"} or not isinstance(update["singleton"], list):
+            raise MethodError("invalidArguments")
+        rules = update["singleton"]
+        ids = [rule.get("id") for rule in rules]
+        if len(set(ids)) != len(ids) or not all(
+            {"id", "name", "conditionGroup", "action"} <= set(rule)
+            and rule["conditionGroup"].get("conditions")
+            and rule.get("condition", rule["conditionGroup"]["conditions"][0])
+            == rule["conditionGroup"]["conditions"][0]
+            for rule in rules
+        ):
+            return {
+                "oldState": old,
+                "newState": old,
+                "notUpdated": {"singleton": {"type": "invalidArguments"}},
+            }
+        self.filter_rules[owner] = [
+            {key: value for key, value in rule.items() if key != "condition"} for rule in rules
+        ]
+        self.filter_states[owner] = int(old) + 1
+        return {"oldState": old, "newState": str(int(old) + 1), "updated": {"singleton": {}}}
 
     def _creation_refusal(self, owner: str, email: dict[str, Any]) -> str | None:
         """Why James would not create this email, or None: a property it does not take, a

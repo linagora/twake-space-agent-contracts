@@ -32,7 +32,18 @@ from twake_space_agent_contracts.chat.synapse import Synapse
 from twake_space_agent_contracts.contacts import address_books, create, delete, reads, update
 from twake_space_agent_contracts.contacts.carddav import Contacts
 from twake_space_agent_contracts.drive import Drive, drive_owner_dependency
-from twake_space_agent_contracts.mail import drafts, emails, mailboxes, move, threads, trash
+from twake_space_agent_contracts.mail import (
+    drafts,
+    emails,
+    filters,
+    label,
+    labels,
+    mailboxes,
+    mark,
+    move,
+    threads,
+    trash,
+)
 from twake_space_agent_contracts.mail.tmail import TMail
 from twake_space_agent_contracts.settings import Settings
 from twake_space_agent_contracts.space import feed, memberships, people, space_writes, spaces
@@ -130,11 +141,17 @@ def _mail(context: Context) -> list[APIRouter]:
     tmail = TMail(context.settings.mail_url, context.http, context.clock)
     return [
         mailboxes.router(tmail, context.caller),
+        mailboxes.create_router(tmail, context.caller),
+        labels.router(tmail, context.caller),
+        labels.create_router(tmail, context.caller),
         emails.router(tmail, context.caller),
         threads.router(tmail, context.caller),
         drafts.router(tmail, context.caller),
         move.router(tmail, context.caller),
         trash.router(tmail, context.caller),
+        label.router(tmail, context.caller),
+        mark.router(tmail, context.caller),
+        filters.router(tmail, context.caller),
     ]
 
 
@@ -236,10 +253,12 @@ APPLICATIONS = (
         name=Words(en="Twake Mail", fr="Twake Mail"),
         read=Words(en="list, search and read your mail", fr="lister, chercher et lire tes mails"),
         write=Words(
-            en="prepare replies to your mail as drafts, which you send yourself, and move your"
-            " mail between your folders, archive it or put it in the trash",
-            fr="préparer des réponses à tes mails en brouillons, que tu envoies toi-même, et"
-            " déplacer tes mails d'un dossier à l'autre, les archiver ou les mettre à la corbeille",
+            en="prepare replies to your mail as drafts, which you send yourself, move, archive,"
+            " trash, label and mark your mail, create folders and labels, and add filter rules"
+            " that sort the mail you receive",
+            fr="préparer des brouillons de réponse, que tu envoies toi-même, déplacer, archiver,"
+            " mettre à la corbeille, étiqueter et marquer tes mails, créer des dossiers et"
+            " étiquettes, ajouter des règles de filtrage",
         ),
         routers=_mail,
     ),

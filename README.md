@@ -258,7 +258,7 @@ Lists and reads the rooms the user has joined in Twake Chat, without their messa
 The mail contracts go through TMail's JMAP API as the user, with their token:
 
 - The service reads the JMAP session first (`GET /jmap/session`). Its `username` must be the token's subject, whatever its case, or the contract answers `mail_account_mismatch`. Only its primary mail account (`primaryAccounts["urn:ietf:params:jmap:mail"]`) is used, the user's own: never an account delegated to the user. The account is kept 5 minutes at most per token.
-- Everything else is one `POST /jmap` per step, with the method calls the contract needs and no other: `Mailbox/get`, `Email/query`, `Email/get`, `Thread/get`, `Identity/get` and `Email/set`, never `EmailSubmission/set`: no contract sends mail. None uses James's shares capability, so that TMail keeps to the user's own mailboxes, and only the request of `Identity/get` uses the submission capability, which that method needs. The service goes to the base URL it is given, never to the URLs of the session.
+- Everything else is one `POST /jmap` per step, with the method calls the contract needs and no other: `Mailbox/get`, `Mailbox/set` (create only), `Email/query`, `Email/get`, `Thread/get`, `Identity/get`, `Email/set`, `Label/get`, `Label/set` (create only), `Filter/get` and `Filter/set`, never `EmailSubmission/set`: no contract sends mail. None uses James's shares capability, so that TMail keeps to the user's own mailboxes, only the request of `Identity/get` uses the submission capability, which that method needs, and only those of the label and filter methods use TMail's `com:linagora:params:jmap:labels` and `com:linagora:params:jmap:filter` capabilities. The service goes to the base URL it is given, never to the URLs of the session.
 - A mailbox, an email or a conversation outside the user's own mailboxes, such as in a mailbox shared with them, answers exactly like an unknown one: 404, or, for one of several emails moved at once, `not_found`.
 - Text other people wrote comes back under `untrusted`: names and addresses, subjects, previews and bodies, without what a reader does not see, Unicode's control and format characters, invisible or bidirectional. A subject or a preview stops at 1,000 characters, a name at 200, an address at 320, and a header gives 100 addresses at most. What TMail itself tells, ids, times and flags, stays outside.
 - Reading never marks an email as read.
@@ -341,9 +341,68 @@ The mail contracts go through TMail's JMAP API as the user, with their token:
 - `trash_email` tells what it would do as `move_email` does ([Previews](#previews)), and that the email can be taken out of the trash.
 - Both are low-risk writes (`x-twake-risk: low`).
 
+### `mail.labels.read.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `list_labels` | `GET /contracts/v1/mail/labels` | `{"labels": [{"id", "name", "color"}]}`, `color` being `#rrggbb` or null |
+
+- `Label/get`, for the user's own labels. The keyword an email carries to have a label stays inside the contracts: an agent names a label by its `id` or its `name`, never by its keyword.
+
+### `mail.email.label.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `label_email` | `POST /contracts/v1/mail/emails/{email_id}/labels` `{"label_id", "applied"}` or `{"label_name", "applied"}` | `{"email_id", "label_id", "label_name", "applied"}` |
+| `label_emails` | `POST /contracts/v1/mail/emails/labels` `{"email_ids", "label_id", "applied"}` or `{"email_ids", "label_name", "applied"}` | `{"label_id", "label_name", "applied", "counts", "emails"}`, the label and what became of each email ([several emails at once](#several-emails-at-once)) |
+
+- The label is named by `label_id`, its id as `list_labels` gives it, or by `label_name`, its name whatever its case, from 1 to 255 characters: exactly one of them, as the schema of the body says. A label the user does not have, such as another user's, is `label_not_found`; a name that several of their labels have is refused (`label_ambiguous`). `applied` is required: true puts the label on the emails, false takes it off.
+- `Label/get` finds the label's keyword, `Email/get` the emails, then `Email/set` patches `keywords/<keyword>` only: the email's other keywords stay.
+- Both are low-risk writes (`x-twake-risk: low`): the label can be taken off. They tell what they would do ([Previews](#previews)); the digest covers the emails, whether each has the label, and the label's id and name, so that a label renamed since answers `changed_since_preview`.
+
+### `mail.email.mark.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `mark_email` | `POST /contracts/v1/mail/emails/{email_id}/mark` `{"read"?, "flagged"?}` | `{"email_id", "read", "flagged"}`, null for what the call left alone |
+| `mark_emails` | `POST /contracts/v1/mail/emails/mark` `{"email_ids", "read"?, "flagged"?}` | `{"read", "flagged", "counts", "emails"}` ([several emails at once](#several-emails-at-once)) |
+
+- `read` marks the emails read (true) or unread (false), `flagged` stars them or not; at least one is given, as the schema of the body says, and the other is left as it is. `Email/set` patches `keywords/$seen` and `keywords/$flagged`, never any other keyword.
+- Both are low-risk writes (`x-twake-risk: low`) and tell what they would do ([Previews](#previews)). The digest covers `$seen` and `$flagged` of each email, whichever is asked: an email read since the preview answers `changed_since_preview`.
+
+### `mail.mailbox.create.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `create_mailbox` | `POST /contracts/v1/mail/mailboxes` `{"name", "parent_id"?}` or `{"name", "parent_name"?}` | 201, `{"id", "name", "parent_id"}` |
+
+- `name` takes 1 to 200 characters and no dot. Without a parent, the mailbox is at the top; `parent_id` or `parent_name` (at most one) names one of the user's own mailboxes as `move_email` does, with `mailbox_not_found` and `mailbox_ambiguous`.
+- A mailbox of the same name, whatever its case, under the same parent is refused (`mailbox_exists`, 409). A mailbox is never renamed nor deleted.
+- `Mailbox/get`, then `Mailbox/set` creates. A low-risk write (`x-twake-risk: low`) that tells what it would do ([Previews](#previews)): the digest covers the name and the parent's id and name.
+
+### `mail.label.create.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `create_label` | `POST /contracts/v1/mail/labels` `{"name", "color"?}` | 201, `{"id", "name", "color"}` |
+
+- `name` takes 1 to 255 characters; `color` is `#rrggbb`. A name that one of the user's labels has already, whatever its case, is refused (`label_exists`, 409). `Label/get`, then `Label/set` creates. A label is never renamed nor deleted.
+- A low-risk write (`x-twake-risk: low`) that tells what it would do ([Previews](#previews)).
+
+### `mail.filter.create.v1`
+
+| Operation | Request | Answer |
+|---|---|---|
+| `create_filter_rule` | `POST /contracts/v1/mail/filters` `{"name", "conditions", "combiner"?, "action"}` | 201, `{"id", "name"}` |
+
+- `conditions` holds 1 to 10 of `{"field", "comparator", "value"}`: `field` is `from`, `to`, `cc`, `recipient` (To or Cc) or `subject`; `comparator` is `contains`, `not-contains`, `exactly-equals` or `not-exactly-equals`; `value` takes 1 to 1,000 characters. `combiner` is `AND`, by default, or `OR`.
+- `action` holds at least one of: `mailbox_id` or `mailbox_name`, one of the user's own mailboxes, written as `appendIn`; `mark_as_seen`, true; `star`, true (`markAsImportant`); `label_id` or `label_name`, one of the user's labels, written as `withKeywords`. A rule never rejects nor forwards mail.
+- `Filter/get` reads the user's rules and its state, then `Filter/set` updates the `singleton` with `ifInState` and all the rules read, as TMail gave them, then the new one: no rule is destroyed, changed or reordered. A filter that another client changed meanwhile (`stateMismatch`) is read again once and the rule is added to what it holds then; if it changes again, the call answers `mail_unavailable` and adds nothing. The new rule's id is one no rule has.
+- A high-risk write (`x-twake-risk: high`): a rule keeps acting on the mail that reaches the user, unseen, so the owner is asked each time. It tells what it would do ([Previews](#previews)): when it applies, with how its conditions combine, and what it does. The digest covers the rule and the names of the mailbox and the label it names.
+
 ### Several emails at once
 
-`move_emails`, `archive_emails` and `trash_emails` move up to 50 emails in one call, where the contracts for one email would take a call per email, more than the harness lets a model make in one message. The description of each contract for one email sends the model to its batch for several emails.
+`move_emails`, `archive_emails`, `trash_emails`, `label_emails` and `mark_emails` move or change up to 50 emails in one call, where the contracts for one email would take a call per email, more than the harness lets a model make in one message. The description of each contract for one email sends the model to its batch for several emails.
 
 - `email_ids` lists 1 to 50 ids, as `list_emails` or `search_emails` give them, and the body takes nothing else but the mailbox of `move_emails`. An id given twice is moved once.
 - One request reads the user's mailboxes and all the emails (`Mailbox/get` and `Email/get`), then one `Email/set` moves those that have to: TMail takes 500 objects in each by default (`get.max.size` and `set.max.size` in its `jmap.properties`).
@@ -352,6 +411,8 @@ The mail contracts go through TMail's JMAP API as the user, with their token:
 - Otherwise the call answers `200`, and `emails` tells what became of each email, in the order given: `{"email_id", "outcome", "code", "detail"}`, `outcome` being `moved`; `already_there`, for an email in that mailbox only, which is not written; `not_found`, for an email outside the user's own mailboxes, unknown, or gone before the write; or `refused`, with the `code` and the `detail` of a problem: `email_in_spam` for an email in spam that `move_emails` or `archive_emails` keeps there, `mail_unavailable` for one TMail did not move, whatever it answered. `code` and `detail` are null for the other outcomes, and `counts` gives how many emails had each. No email is left out, so that no failure is silent.
 - A failure of the whole request, such as TMail answering an error to `Email/set` itself, answers `502`, as for one email: the call made again answers the emails that moved as `already_there`.
 - Each tells what it would do ([Previews](#previews)): how many emails go to which mailbox, each on a line of its own, named by its subject and its senders as the preview of one email names it, ten at most and as many as fit in the summary, then how many others; then how many stay where they are, there already, outside the user's own mailboxes, or in spam. The digest covers each email, the user's own mailboxes it is in or that it is not found, and the mailbox they go to: a call made once one of them moved, or turned up, answers `changed_since_preview` and moves none.
+
+`label_emails` and `mark_emails` read the emails in one request and write them with one `Email/set` of keyword patches. Their `emails` tell `updated`, `not_found` (an email outside the user's own mailboxes, unknown, or gone before the write) or `refused` (`mail_unavailable`, whatever TMail answered), and `counts` gives `updated`, `not_found` and `refused`. A label that the user does not have refuses the whole call.
 
 ### Drive, as the user
 

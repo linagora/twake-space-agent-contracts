@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import count
 from typing import Any, ClassVar
 
 import httpx
@@ -22,9 +23,17 @@ from twake_space_agent_contracts.text import paragraphs, seen
 CORE = "urn:ietf:params:jmap:core"
 MAIL = "urn:ietf:params:jmap:mail"
 SUBMISSION = "urn:ietf:params:jmap:submission"
+LABELS = "com:linagora:params:jmap:labels"
+FILTER = "com:linagora:params:jmap:filter"
 # The capability a method needs beyond core and mail, which only the requests that call it use:
 # Identity/get reads the addresses the user sends from under submission, and sends nothing
-NEEDS = {"Identity/get": SUBMISSION}
+NEEDS = {
+    "Identity/get": SUBMISSION,
+    "Label/get": LABELS,
+    "Label/set": LABELS,
+    "Filter/get": FILTER,
+    "Filter/set": FILTER,
+}
 # The JMAP of RFC 8620 and 8621, as James's clients ask for it
 JMAP_JSON = "application/json;jmapVersion=rfc-8621"
 # What a JMAP id is made of (RFC 8620): TMail is never asked for anything else
@@ -44,6 +53,7 @@ MOST_ADDRESSES = 100
 MAILBOX_PROPERTIES = ["id", "name", "parentId", "role", "totalEmails", "unreadEmails"]
 # What TMail itself tells of an email, then what other people wrote of it
 FACTS = ["id", "threadId", "mailboxIds", "keywords", "receivedAt", "hasAttachment"]
+LABEL_PROPERTIES = ["displayName", "keyword", "color"]
 # The header fields that tell an email sent in bulk, each as Email/get gives its text, null when
 # the email has none: those of a mailing list (RFC 2369 and 2919), Precedence, and Auto-Submitted
 # (RFC 3834)
@@ -83,6 +93,19 @@ def _mail_problem(code: str, title: str, detail: str) -> Problem:
 
 def _unavailable(detail: str) -> Problem:
     return _mail_problem("mail_unavailable", "Mail unavailable", detail)
+
+
+class _MethodFailed(Problem):
+    """A JMAP method that failed, with the type of the error TMail answered (RFC 8620)."""
+
+    def __init__(self, method: str, type_: str) -> None:
+        super().__init__(
+            status=502,
+            code="mail_unavailable",
+            title="Mail unavailable",
+            detail=f"Mail answered {type_} to {method}.",
+        )
+        self.type = type_
 
 
 def _not_found(code: str, title: str, detail: str) -> Problem:
@@ -355,6 +378,7 @@ class _Place(_Jmap):
 class _Placed(_Place):
     """Where an email is, and what tells it apart: its subject, and whom it is from."""
 
+    keywords: dict[str, bool] = Field(default_factory=dict)
     subject: str | None = None
     sender: list[_Address] | None = Field(default=None, validation_alias="from")
 
@@ -382,6 +406,15 @@ class _Identities(_Jmap):
 
 class _Created(_Jmap):
     id: str
+
+
+class _Rules(_Jmap):
+    rules: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class _Filter(_Jmap):
+    state: str
+    found: list[_Rules] = Field(validation_alias="list")
 
 
 class _EmailSet(_Jmap):
@@ -590,14 +623,15 @@ class OwnMailboxes:
             f"The user has no mailbox {mailbox_id} of their own.",
         )
 
-    def named(self, name: str) -> Mailbox:
-        """The user's own mailbox of that name, whatever its case."""
+    def named(self, name: str, then: str | None = None) -> Mailbox:
+        """The user's own mailbox of that name, whatever its case; `then` tells what to do with
+        its id once the user chose among several, by default to move the email there."""
         wanted = name.casefold()
         found = [mailbox for mailbox in self.mailboxes if mailbox.name.casefold() == wanted]
         return _one(
             found,
             f"The user has no mailbox of their own named {name}.",
-            self._ambiguous(f"Several of the user's mailboxes are named {name}", found),
+            self._ambiguous(f"Several of the user's mailboxes are named {name}", found, then),
         )
 
     def archive(self) -> Mailbox:
@@ -628,16 +662,16 @@ class OwnMailboxes:
         """What the contract moves, as its problems name it."""
         return "the emails" if self.several else "the email"
 
-    def _ambiguous(self, which: str, found: list[Mailbox]) -> Problem:
+    def _ambiguous(self, which: str, found: list[Mailbox], then: str | None = None) -> Problem:
         """Several of the user's mailboxes where they mean one: move_email takes the id of that
-        one, and move_emails for several emails."""
+        one, and move_emails for several emails, unless `then` tells what to do instead."""
         move = "move_emails" if self.several else "move_email"
+        then = then or f"move {self._emails} there with {move} and its mailbox_id"
         return Problem(
             status=409,
             code="mailbox_ambiguous",
             title="Ambiguous mailbox",
-            detail=f"{which}: {_ids(found)}. Ask the user which one they mean, then move"
-            f" {self._emails} there with {move} and its mailbox_id.",
+            detail=f"{which}: {_ids(found)}. Ask the user which one they mean, then {then}.",
         )
 
     def _with_role(self, role: str) -> list[Mailbox]:
@@ -656,6 +690,8 @@ class Placement(OwnMailboxes):
     subject: str
     """What others wrote of the email that tells it apart: its subject, and whom it is from."""
     senders: list[Address]
+    keywords: frozenset[str] = frozenset()
+    """The keywords the email has, such as $seen and the keywords of labels."""
 
     @property
     def in_spam(self) -> bool:
@@ -676,6 +712,100 @@ class Placements(OwnMailboxes):
     found: dict[str, Placement]
     """Where each of the emails in the user's own mailboxes is, by id: an email TMail does not
     know, or that is only in mailboxes shared with the user, is not found."""
+
+
+@dataclass(frozen=True)
+class Mailboxes(OwnMailboxes):
+    """The user's own mailboxes, where a contract creates one or files mail."""
+
+    mailboxes: list[Mailbox]
+    """All the user's own mailboxes."""
+
+
+class Label(BaseModel):
+    """One of the user's labels, as an agent knows it: its keyword stays inside the contracts."""
+
+    id: str
+    name: str
+    color: str | None
+
+
+class OwnLabel(_Jmap):
+    """One of the user's labels, with the keyword an email carries to have it."""
+
+    id: str
+    display_name: str
+    keyword: str
+    color: str | None = None
+
+    @property
+    def label(self) -> Label:
+        return Label(id=self.id, name=self.display_name, color=self.color)
+
+
+class _Labels(_Jmap):
+    found: list[OwnLabel] = Field(validation_alias="list")
+
+
+class _LabelSet(_Jmap):
+    created: dict[str, _Created] | None = None
+    not_created: dict[str, dict[str, Any]] | None = None
+
+
+def same_name(one: str, other: str) -> bool:
+    """Whether two names are the same, whatever their case."""
+    return one.casefold() == other.casefold()
+
+
+@dataclass(frozen=True)
+class OwnLabels:
+    """The user's own labels."""
+
+    labels: list[OwnLabel]
+
+    def with_id(self, label_id: str) -> OwnLabel:
+        """The user's label of that id."""
+        for label in self.labels:
+            if label.id == label_id:
+                return label
+        raise _not_found("label_not_found", "Label not found", f"The user has no label {label_id}.")
+
+    def named(self, name: str) -> OwnLabel:
+        """The user's label of that name, whatever its case."""
+        found = [label for label in self.labels if same_name(label.display_name, name)]
+        if not found:
+            raise _not_found(
+                "label_not_found", "Label not found", f"The user has no label named {name}."
+            )
+        if len(found) > 1:
+            raise Problem(
+                status=409,
+                code="label_ambiguous",
+                title="Ambiguous label",
+                detail=f"Several of the user's labels are named {name}:"
+                f" {', '.join(label.id for label in found)}. Ask the user which one they mean,"
+                " then call again with its label_id.",
+            )
+        return found[0]
+
+    def refuse_taken(self, name: str) -> None:
+        """Refuses a name that one of the user's labels has already, whatever its case."""
+        for label in self.labels:
+            if same_name(label.display_name, name):
+                raise Problem(
+                    status=409,
+                    code="label_exists",
+                    title="Label exists",
+                    detail=f"The user has a label named {label.display_name} already: {label.id}.",
+                )
+
+
+class CreatedMailbox(BaseModel):
+    """A mailbox the user's account has just got."""
+
+    id: str
+    name: str
+    parent_id: str | None
 
 
 def _ids(mailboxes: list[Mailbox]) -> str:
@@ -791,7 +921,7 @@ class TMail:
             if answered != name or not isinstance(result, dict):
                 # A method that fails answers an error of a type instead (RFC 8620)
                 what = result.get("type", answered) if isinstance(result, dict) else answered
-                raise _unavailable(f"Mail answered {what} to {name}.")
+                raise _MethodFailed(name, str(what))
             results[name] = result
         return results
 
@@ -975,7 +1105,7 @@ class TMail:
     async def placements(self, user: User, email_ids: list[str]) -> Placements:
         """Where these emails of the user are, those in their own mailboxes, with what tells each
         apart, all read in one request: TMail takes 500 ids in one Email/get by default."""
-        properties = ["id", "mailboxIds", "subject", "from"]
+        properties = ["id", "mailboxIds", "keywords", "subject", "from"]
         results = await self._call(
             user, _MAILBOXES, ("Email/get", {"ids": email_ids, "properties": properties})
         )
@@ -988,7 +1118,12 @@ class TMail:
             mailbox_ids = [mailbox for mailbox in place.mailbox_ids if mailbox in own]
             if place.id in wanted and mailbox_ids:
                 found[place.id] = Placement(
-                    place.id, mailboxes, mailbox_ids, _line(place.subject), _cleaned(place.sender)
+                    place.id,
+                    mailboxes,
+                    mailbox_ids,
+                    _line(place.subject),
+                    _cleaned(place.sender),
+                    frozenset(keyword for keyword, held in place.keywords.items() if held),
                 )
         return Placements(mailboxes, found)
 
@@ -1000,13 +1135,12 @@ class TMail:
             raise _email_not_found(email_id)
         return placement
 
-    async def move_all(
-        self, user: User, placements: list[Placement], mailbox: Mailbox
+    async def update_all(
+        self, user: User, update: dict[str, dict[str, bool | None]]
     ) -> dict[str, str]:
-        """Moves the emails to one of the user's own mailboxes, each out of their others, all with
-        one Email/set, which TMail takes for 500 emails by default; answers, by id, the type of
-        the error TMail answered for each email it did not move."""
-        update = {placement.email_id: _moving(placement, mailbox) for placement in placements}
+        """Patches the emails, by id, all with one Email/set, which TMail takes for 500 emails by
+        default; answers, by id, the type of the error TMail answered for each email it did not
+        update."""
         results = await self._call(user, ("Email/set", {"update": update}))
         answer = _parsed(_EmailSet, results["Email/set"], "the update")
         updated, refused = answer.updated or {}, answer.not_updated or {}
@@ -1016,9 +1150,93 @@ class TMail:
             if email_id not in updated
         }
 
+    async def move_all(
+        self, user: User, placements: list[Placement], mailbox: Mailbox
+    ) -> dict[str, str]:
+        """Moves the emails to one of the user's own mailboxes, each out of their others; answers,
+        by id, the type of the error TMail answered for each email it did not move."""
+        return await self.update_all(
+            user, {placement.email_id: _moving(placement, mailbox) for placement in placements}
+        )
+
+    async def change_keywords(
+        self, user: User, email_id: str, patch: dict[str, bool | None]
+    ) -> None:
+        """Patches the keywords of one email, which a problem tells TMail refused."""
+        refused = (await self.update_all(user, {email_id: patch})).get(email_id)
+        if refused is not None:
+            raise _unavailable(f"Mail answered {refused} to Email/set.")
+
     async def move(self, user: User, placement: Placement, mailbox: Mailbox) -> Moved:
         """Moves the email to one of the user's own mailboxes, out of their others."""
         refused = (await self.move_all(user, [placement], mailbox)).get(placement.email_id)
         if refused is not None:
             raise _unavailable(f"Mail answered {refused} to Email/set.")
         return Moved(email_id=placement.email_id, mailbox_id=mailbox.id, mailbox_name=mailbox.name)
+
+    async def own_mailboxes(self, user: User) -> Mailboxes:
+        """The user's own mailboxes, where a contract creates one or files mail."""
+        return Mailboxes(await self.mailboxes(user))
+
+    async def create_mailbox(self, user: User, name: str, parent: Mailbox | None) -> CreatedMailbox:
+        """Creates a mailbox of the user's own, in one of their others or at the top."""
+        parent_id = None if parent is None else parent.id
+        results = await self._call(
+            user, ("Mailbox/set", {"create": {"mailbox": {"name": name, "parentId": parent_id}}})
+        )
+        answer = _parsed(_EmailSet, results["Mailbox/set"], "the mailbox")
+        created = (answer.created or {}).get("mailbox")
+        if created is None:
+            refusal = (answer.not_created or {}).get("mailbox", {}).get("type", "nothing")
+            raise _unavailable(f"Mail answered {refusal} to Mailbox/set.")
+        return CreatedMailbox(id=created.id, name=name, parent_id=parent_id)
+
+    async def labels(self, user: User) -> OwnLabels:
+        """The user's own labels."""
+        results = await self._call(
+            user, ("Label/get", {"ids": None, "properties": LABEL_PROPERTIES})
+        )
+        return OwnLabels(_parsed(_Labels, results["Label/get"], "the labels").found)
+
+    async def create_label(self, user: User, name: str, color: str | None) -> Label:
+        """Creates a label of the user's own."""
+        label = {"displayName": name} | ({} if color is None else {"color": color})
+        results = await self._call(user, ("Label/set", {"create": {"label": label}}))
+        answer = _parsed(_LabelSet, results["Label/set"], "the label")
+        created = (answer.created or {}).get("label")
+        if created is None:
+            refusal = (answer.not_created or {}).get("label", {}).get("type", "nothing")
+            raise _unavailable(f"Mail answered {refusal} to Label/set.")
+        return Label(id=created.id, name=name, color=color)
+
+    async def add_filter_rule(self, user: User, rule: dict[str, Any]) -> str:
+        """Appends a rule to the user's filter, after all the rules it has, as Filter/get gave
+        them; answers the id the rule got. A filter another client changed since it was read is
+        read again once, and the rule is appended to what it holds then."""
+        for attempt in (1, 2):
+            results = await self._call(user, ("Filter/get", {"ids": ["singleton"]}))
+            held = _parsed(_Filter, results["Filter/get"], "the filter")
+            rules = [kept for found in held.found for kept in found.rules]
+            taken = {str(existing.get("id")) for existing in rules}
+            rule_id = next(str(number) for number in count(len(rules)) if str(number) not in taken)
+            try:
+                results = await self._call(
+                    user,
+                    (
+                        "Filter/set",
+                        {
+                            "ifInState": held.state,
+                            "update": {"singleton": [*rules, {"id": rule_id} | rule]},
+                        },
+                    ),
+                )
+            except _MethodFailed as error:
+                if error.type != "stateMismatch" or attempt == 2:
+                    raise
+                continue
+            answer = _parsed(_EmailSet, results["Filter/set"], "the update")
+            if "singleton" not in (answer.updated or {}):
+                refusal = (answer.not_updated or {}).get("singleton", {}).get("type", "nothing")
+                raise _unavailable(f"Mail answered {refusal} to Filter/set.")
+            return rule_id
+        raise AssertionError("The second attempt returns or raises")

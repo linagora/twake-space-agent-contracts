@@ -235,6 +235,7 @@ async def test_the_contract_is_described_for_agents(client: AsyncClient) -> None
         "list_room_members": ["chat.members.read.v1"],
         "list_messages": ["chat.messages.read.v1"],
         "list_mailboxes": ["mail.mailboxes.read.v1"],
+        "list_labels": ["mail.labels.read.v1"],
         "list_emails": ["mail.emails.read.v1"],
         "search_emails": ["mail.emails.read.v1"],
         "read_email": ["mail.emails.read.v1"],
@@ -265,6 +266,13 @@ async def test_the_contract_is_described_for_agents(client: AsyncClient) -> None
         "move_emails": ["mail.email.move.v1"],
         "archive_emails": ["mail.email.move.v1"],
         "trash_emails": ["mail.email.trash.v1"],
+        "label_email": ["mail.email.label.v1"],
+        "label_emails": ["mail.email.label.v1"],
+        "mark_email": ["mail.email.mark.v1"],
+        "mark_emails": ["mail.email.mark.v1"],
+        "create_mailbox": ["mail.mailbox.create.v1"],
+        "create_label": ["mail.label.create.v1"],
+        "create_filter_rule": ["mail.filter.create.v1"],
         "list_address_books": ["contacts.addressbooks.read.v1"],
         "search_contacts": ["contacts.contacts.read.v1"],
         "read_contact": ["contacts.contacts.read.v1"],
@@ -398,6 +406,13 @@ WRITES_NAMED = {
         "move_emails": ("move", "déplacer"),
         "archive_emails": ("archive", "archiver"),
         "trash_emails": ("trash", "corbeille"),
+        "label_email": ("label", "étiqueter"),
+        "label_emails": ("label", "étiqueter"),
+        "mark_email": ("mark", "marquer"),
+        "mark_emails": ("mark", "marquer"),
+        "create_mailbox": ("create folders", "créer des dossiers"),
+        "create_label": ("labels", "étiquettes"),
+        "create_filter_rule": ("filter rules", "règles de filtrage"),
     },
     "calendar": {
         "accept_invitation": ("accept", "accepter"),
@@ -503,6 +518,8 @@ async def test_each_move_of_one_email_sends_several_to_its_batch(client: AsyncCl
         "move_email": "move_emails",
         "archive_email": "archive_emails",
         "trash_email": "trash_emails",
+        "label_email": "label_emails",
+        "mark_email": "mark_emails",
     }
 
     unsent = [
@@ -558,6 +575,13 @@ async def test_the_writes_that_tell_what_they_would_do_declare_it(client: AsyncC
         "move_emails": ("post", True),
         "archive_emails": ("post", True),
         "trash_emails": ("post", True),
+        "label_email": ("post", True),
+        "label_emails": ("post", True),
+        "mark_email": ("post", True),
+        "mark_emails": ("post", True),
+        "create_mailbox": ("post", True),
+        "create_label": ("post", True),
+        "create_filter_rule": ("post", True),
         "create_task": ("post", True),
         "update_task": ("patch", True),
         "complete_task": ("post", True),
@@ -575,6 +599,75 @@ async def test_the_writes_that_tell_what_they_would_do_declare_it(client: AsyncC
         "update_space_member": ("patch", True),
         "remove_space_member": ("delete", True),
     }
+
+
+async def test_the_mail_sorting_writes_declare_their_risk(client: AsyncClient) -> None:
+    # Labeling, marking and creating a folder or a label can be undone by the user in a click: low.
+    # A filter rule acts on every email that arrives from then on, unseen: the owner is asked each
+    # time
+    document = (await client.get("/openapi.json")).json()
+
+    risks = {
+        operation["operationId"]: operation.get("x-twake-risk")
+        for _, _, operation in operations_of(document)
+        if operation["tags"][0]
+        in (
+            "mail.email.label.v1",
+            "mail.email.mark.v1",
+            "mail.mailbox.create.v1",
+            "mail.label.create.v1",
+            "mail.filter.create.v1",
+        )
+    }
+
+    assert risks == {
+        "label_email": "low",
+        "label_emails": "low",
+        "mark_email": "low",
+        "mark_emails": "low",
+        "create_mailbox": "low",
+        "create_label": "low",
+        "create_filter_rule": "high",
+    }
+
+
+async def test_the_mail_sorting_routes_are_where_the_contracts_say(client: AsyncClient) -> None:
+    document = (await client.get("/openapi.json")).json()
+
+    routes = {
+        operation["operationId"]: (method, path)
+        for path, method, operation in operations_of(document)
+        if operation["tags"][0].startswith("mail.")
+    }
+
+    base = "/contracts/v1/mail"
+    expected = {
+        "list_labels": ("get", f"{base}/labels"),
+        "label_email": ("post", f"{base}/emails/{{email_id}}/labels"),
+        "label_emails": ("post", f"{base}/emails/labels"),
+        "mark_email": ("post", f"{base}/emails/{{email_id}}/mark"),
+        "mark_emails": ("post", f"{base}/emails/mark"),
+        "create_mailbox": ("post", f"{base}/mailboxes"),
+        "create_label": ("post", f"{base}/labels"),
+        "create_filter_rule": ("post", f"{base}/filters"),
+    }
+    assert {name: routes.get(name) for name in expected} == expected
+
+
+async def test_a_label_keyword_never_appears_in_what_agents_are_told(client: AsyncClient) -> None:
+    # The keyword is how TMail stores a label on an email: it stays inside the contract, which
+    # takes the label by its id or its name
+    document = (await client.get("/openapi.json")).json()
+
+    mentioned = [
+        operation["operationId"]
+        for _, _, operation in operations_of(document)
+        if operation["tags"][0].startswith("mail.")
+        and "keyword" in json.dumps(operation).lower()
+        and "keyword" not in operation["operationId"]
+    ]
+
+    assert mentioned == []
 
 
 async def test_the_harness_alone_asks_for_a_preview(client: AsyncClient) -> None:
