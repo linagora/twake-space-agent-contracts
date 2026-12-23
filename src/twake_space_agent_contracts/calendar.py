@@ -745,6 +745,16 @@ def invitee(address: str) -> list[Any]:
     ]
 
 
+def written_at(name: str, moment: datetime | date, zone: str | None) -> list[Any]:
+    """A DTSTART or a DTEND in jCal: a time in an IANA time zone, or else in UTC; or a day."""
+    if not isinstance(moment, datetime):
+        return [name, {}, "date", moment.isoformat()]
+    if zone is None:
+        return [name, {}, "date-time", formatted(moment.astimezone(UTC), JCAL_TIME) + "Z"]
+    local = formatted(moment.astimezone(ZoneInfo(zone)), JCAL_TIME)
+    return [name, {"tzid": zone}, "date-time", local]
+
+
 def new_event(
     uid: str,
     title: str,
@@ -771,12 +781,7 @@ def new_event(
     ]
 
     def at(name: str, moment: datetime | date) -> list[Any]:
-        if not isinstance(moment, datetime):
-            return [name, {}, "date", moment.isoformat()]
-        if zone is None:
-            return [name, {}, "date-time", formatted(moment.astimezone(UTC), JCAL_TIME) + "Z"]
-        local = formatted(moment.astimezone(ZoneInfo(zone)), JCAL_TIME)
-        return [name, {"tzid": zone}, "date-time", local]
+        return written_at(name, moment, zone)
 
     people = (
         [
@@ -800,7 +805,7 @@ def new_event(
                 "vevent",
                 [
                     ["uid", {}, "text", uid],
-                    ["dtstamp", {}, "date-time", formatted(stamp.astimezone(UTC), JCAL_TIME) + "Z"],
+                    stamp_of(stamp),
                     at("dtstart", start),
                     # iCalendar ends an event of whole days on the day after its last
                     at("dtend", end if isinstance(end, datetime) else end + timedelta(days=1)),

@@ -35,8 +35,8 @@ Before an assistant first reads in an application, and before it first writes th
       "fr": "voir tes créneaux libres et occupés et lire tes événements, privés compris, dans tes agendas, et trouver quand toi et d'autres êtes libres"
     },
     "write": {
-      "en": "accept or decline invitations, even for a whole series, which tells their organizer, add events, and call meetings or invite people to them, which emails an invitation to each one invited",
-      "fr": "accepter ou refuser les invitations, même pour toute une série, ce qui prévient l'organisateur, ajouter des événements, et convoquer des réunions ou y inviter des gens, ce qui invite chacun par mail"
+      "en": "accept or decline invitations, even for a whole series, which tells their organizer, add events, and call meetings, change them or invite people to them, which emails each one invited",
+      "fr": "accepter ou refuser les invitations, même pour une série, ajouter des événements, convoquer des réunions, les modifier ou y inviter des gens, ce qui prévient l'organisateur ou chaque invité par mail"
     }
   }
 }
@@ -224,6 +224,24 @@ Invites more people to a meeting the user organizes: Calendar mails those people
 - The write is conditional: the service sends the ETag esn-sabre gave with the meeting as `If-Match`, which the side service forwards since [`c49e7bd`](https://github.com/linagora/twake-calendar-side-service/commit/c49e7bde3f77a5aa06e5501df8a0bd31e163c874), 2.5.0 and later ([`DavProxy.java`](https://github.com/linagora/twake-calendar-side-service/blob/370f4721d114165cac80bc08f79a8664f72cfd72/calendar-rest-api/src/main/java/com/linagora/calendar/restapi/DavProxy.java#L62-L63) in 2.7.1, l. 62-63). A meeting the organizer changes in Calendar between the read and the write is answered `event_changed`, nothing written or sent, and the call can be made again. A side service that drops the header writes over that change, and a meeting esn-sabre gives without its ETag is written unconditionally, with a warning in the log.
 - It is a high-risk write (`x-twake-risk: high`): it mails other people, so the owner confirms each call.
 - It tells what it would do ([Previews](#previews)): whom it invites, by their addresses, to which meeting, when it takes place in the user's time zone, the people it invites already, to whom nothing is sent, and that each new one is mailed an invitation; when it invites them all, that nothing is sent. The digest covers the meeting as the calendar holds it, where it is, and the people asked for: a call made after the meeting changed answers `changed_since_preview`.
+
+### `calendar.meeting.update.v1`
+
+Changes the title, the time, the location or the description of a meeting the user organizes: Calendar mails each attendee of the change.
+
+| Operation | Request | Answer |
+|---|---|---|
+| `update_meeting` | `PATCH /contracts/v1/calendar/meetings` `{"uid", "title", "start", "end", "location", "description"}` | `{"uid", "changed"}` |
+
+- `uid` comes in the body, as for `add_meeting_attendees`, and the meeting is found and checked as there: `event_not_found`, `not_organizer`, `meeting_cancelled` and `recurring_meeting`. What the call leaves out stays as it is, and it gives one field at least. The body takes no other field: its attendees change with `add_meeting_attendees`.
+- `start` and `end` come together, RFC 3339 times with their offset, bounded as for `create_meeting`. A new time is written in the zone the meeting's start names, an IANA zone or one Windows names, read as `read_calendar_event` reads it, or in UTC for a meeting in UTC; else, as for a meeting called, in the user's own zone. The `VTIMEZONE` of that zone is written again for the new times, and that of a zone the meeting no longer names leaves; a `DURATION` gives way to the new `DTEND`. New times for a meeting of whole days are refused (`all_day_meeting`): they would turn it into a meeting of hours, which every attendee is mailed and asked to answer again for, so the user moves its days in Calendar, which keeps them whole. Its title, location and description change here.
+- The title is bounded and refused blank as for `create_meeting`; an empty location or description takes it out.
+- The service puts the meeting back in jCal with its `SEQUENCE` raised by one and its `DTSTAMP` set to now. A new time sets every attendee but the organizer, whose address the event writes with `mailto:` or without, to `NEEDS-ACTION` with `RSVP`, as Twake Calendar does ([`updateAttendeesAfterTimeChange.ts`](https://github.com/linagora/twake-calendar-frontend/blob/b8a59b9ab8ed6e8cff89aba16875b36d35315587/common/src/features/Events/updateEventHelpers/updateAttendeesAfterTimeChange.ts#L4-L59), l. 4-59); nothing else changes.
+- esn-sabre sends the meeting to its attendees, and the side service mails each of them the change of title, location, description or time ([`CalendarDiffCalculator.java`](https://github.com/linagora/twake-calendar-side-service/blob/370f4721d114165cac80bc08f79a8664f72cfd72/calendar-amqp/src/main/java/com/linagora/calendar/amqp/CalendarDiffCalculator.java#L150-L170) in 2.7.1, l. 150-170).
+- `changed` names what changed, in the order `title`, `time`, `location`, `description`. A field the meeting has already, a time being the same instant in any offset, changes nothing; a call that changes nothing writes nothing, mails nobody, and answers `changed` empty. So does a call made again after a `502` whose write Calendar kept, once the owner is shown a new preview: the meeting changed, so the call they allowed before answers `changed_since_preview`.
+- The write is conditional, as for `add_meeting_attendees`: a meeting the organizer changes in Calendar between the read and the write is answered `event_changed`, nothing written or sent.
+- It is a high-risk write (`x-twake-risk: high`): it mails every attendee, so the owner confirms each call.
+- It tells what it would do ([Previews](#previews)): the meeting, when it takes place now, each change as it would be and as it was, the times in the user's time zone, the new description whole when it fits, whom Calendar mails, by their addresses, and that a new time asks them to answer again; or that nothing changes. The digest covers the meeting as the calendar holds it, where it is, the changes asked for, and the zone a new time is written in.
 
 ### Chat, as the user
 
@@ -756,6 +774,7 @@ When the harness asks an owner about a write, for a first use, a high-risk write
 | `create_event` | the event's title, when it takes place, in the user's time zone, whether it leaves them free, where it is and what it is for; or that it is in their calendar already | the event, by its UID, the zone it is written in, and the event as the calendar holds it, if at all |
 | `create_meeting` | whom the meeting invites, its title, when it takes place, in the user's time zone, where it is, what it is for, and that each is mailed an invitation; or that it is in their calendar already | the meeting, by its UID, the zone it is written in, and the meeting as the calendar holds it, if at all |
 | `add_meeting_attendees` | whom it invites to which meeting, when it takes place, in the user's time zone, who it invites already, and that each new one is mailed an invitation; or that nothing is sent | the meeting as the calendar holds it, where it is, and the people asked for |
+| `update_meeting` | each change, as it would be and as it was, in the user's time zone, whom Calendar mails, and that a new time asks them to answer again; or that nothing changes | the meeting as the calendar holds it, where it is, the changes asked for, and the zone a new time is written in |
 | `create_contact` | each field of the contact, its note whole when it fits; or that it is in the address book already | the contact, by its UID, as the address book holds it, if at all |
 | `update_contact` | each field it changes, as it would be and as it was, what it removes named as such | the contact as it is |
 | `delete_contact` | that the contact goes for good, and each field it holds | the contact as it is |
@@ -817,6 +836,7 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem (`a
 | 409 | `not_organizer` | the user does not organize the meeting: an invitation they received, or an event nobody organizes |
 | 409 | `event_changed` | the event changed in Calendar while the call wrote it, as its ETag tells: nothing was written or sent |
 | 409 | `meeting_cancelled` | the meeting is cancelled |
+| 409 | `all_day_meeting` | `update_meeting` is given times for a meeting of whole days, which the user moves in Calendar |
 | 409 | `recurring_meeting` | the meeting repeats, or holds several occurrences of a series, which the user changes in Calendar |
 | 409 | `event_exists` | the user's calendar has an event of this title at these times already, with other details: nothing was changed |
 | 409 | `name_taken` | a file or folder of that name is already in the folder |

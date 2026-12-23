@@ -159,6 +159,7 @@ async def test_without_applications_set_calendar_is_published(
         "find_meeting_slots",
         "create_meeting",
         "add_meeting_attendees",
+        "update_meeting",
     }
     assert set(document["x-twake-domains"]) == {"calendar"}
     assert freebusy.status_code == 200, freebusy.text

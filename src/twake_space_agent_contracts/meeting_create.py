@@ -226,12 +226,12 @@ def _uid(owner: str, title: str, start: datetime, end: datetime, addresses: list
     return str(uuid.uuid5(UID_NAMESPACE, "\n".join([owner, title, *when, *sorted(addresses)])))
 
 
-def _check_period(new: NewMeeting) -> None:
-    if not (EARLIEST <= new.start.date() <= LATEST and EARLIEST <= new.end.date() <= LATEST):
+def _check_period(start: datetime, end: datetime) -> None:
+    if not (EARLIEST <= start.date() <= LATEST and EARLIEST <= end.date() <= LATEST):
         raise invalid_request(f"A meeting takes place between {EARLIEST} and {LATEST}.")
-    if new.end <= new.start:
+    if end <= start:
         raise invalid_request("end: The meeting must end after it starts.")
-    if new.end - new.start > LONGEST_PERIOD:
+    if end - start > LONGEST_PERIOD:
         raise invalid_request(f"A meeting lasts at most {LONGEST_PERIOD.days} days.")
 
 
@@ -308,7 +308,7 @@ def router(calendar: Calendar, caller: CallerDependency) -> APIRouter:
         title = new.title.strip()
         if not title:
             raise invalid_request("title: A meeting's title cannot be blank.")
-        _check_period(new)
+        _check_period(new.start, new.end)
         owner = user.email.lower()
         addresses = _addresses(new.attendees, owner)
         uid = _uid(owner, title, new.start, new.end, addresses)

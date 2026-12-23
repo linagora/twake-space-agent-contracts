@@ -231,6 +231,7 @@ async def test_the_contract_is_described_for_agents(client: AsyncClient) -> None
         "find_meeting_slots": ["calendar.availability.read.v1"],
         "create_meeting": ["calendar.meeting.create.v1"],
         "add_meeting_attendees": ["calendar.meeting.invite.v1"],
+        "update_meeting": ["calendar.meeting.update.v1"],
         "list_rooms": ["chat.rooms.read.v1"],
         "read_room": ["chat.rooms.read.v1"],
         "list_room_members": ["chat.members.read.v1"],
@@ -406,6 +407,7 @@ WRITES_NAMED = {
         "create_event": ("add events", "ajouter des événements"),
         "create_meeting": ("call meetings", "convoquer des réunions"),
         "add_meeting_attendees": ("invite people to them", "y inviter des gens"),
+        "update_meeting": ("change them", "les modifier"),
     },
     "tasks": {
         "open_boards": ("open your boards", "ouvrir tes tableaux"),
@@ -554,6 +556,7 @@ async def test_the_writes_that_tell_what_they_would_do_declare_it(client: AsyncC
         "create_event": ("post", True),
         "create_meeting": ("post", True),
         "add_meeting_attendees": ("post", True),
+        "update_meeting": ("patch", True),
         "create_reply_draft": ("post", True),
         "move_email": ("post", True),
         "archive_email": ("post", True),
@@ -751,6 +754,24 @@ async def test_inviting_more_people_is_a_high_risk_write_with_a_whole_and_closed
     assert sorted(schema["properties"]) == ["attendees", "uid"]
     assert sorted(schema["required"]) == ["attendees", "uid"]
     assert schema["properties"]["attendees"]["maxItems"] == 10
+    assert schema["additionalProperties"] is False
+
+
+async def test_changing_a_meeting_is_a_high_risk_write_with_a_whole_and_closed_body(
+    client: AsyncClient,
+) -> None:
+    # It mails every attendee, outsiders too
+    document = (await client.get("/openapi.json")).json()
+
+    update = document["paths"]["/contracts/v1/calendar/meetings"]["patch"]
+    schema = update["requestBody"]["content"]["application/json"]["schema"]
+
+    assert update["x-twake-risk"] == "high"
+    assert "$ref" not in json.dumps(schema)
+    assert sorted(schema["properties"]) == sorted(
+        ["uid", "title", "start", "end", "location", "description"]
+    )
+    assert schema["required"] == ["uid"]
     assert schema["additionalProperties"] is False
 
 
