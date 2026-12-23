@@ -163,6 +163,11 @@ class CalendarObject:
     jcal: list[Any]
 
 
+def event_etag(jcal: list[Any]) -> str:
+    """The ETag esn-sabre gives a calendar object: it changes with what the object holds."""
+    return '"' + hashlib.md5(json.dumps(jcal, sort_keys=True).encode()).hexdigest() + '"'
+
+
 def uids_of(jcal: list[Any]) -> set[str]:
     return {prop[3] for component in jcal[2] for prop in component[1] if prop[0] == "uid"}
 
@@ -430,6 +435,12 @@ class FakeCalendar:
         home: the path of the calendar each shows."""
         self.writes: list[str] = []
         """The hrefs written, in order."""
+        self.no_etags = False
+        """Whether an event found by UID comes without its ETag, as esn-sabre is not known to
+        answer, to see that the contracts write it all the same, and say so."""
+        self.before_write: Callable[[], None] | None = None
+        """What happens in Calendar as a write comes, before it is made: someone else's change,
+        such as the organizer's in the Calendar web app."""
         self.failing_writes: Literal["landed", "lost"] | None = None
         """How a write fails, if it does: "landed", kept, but answered after the service gave up
         waiting, as when esn-sabre is slow; "lost", refused with a 503 and not kept."""
@@ -509,7 +520,9 @@ class FakeCalendar:
             return httpx.Response(400)
         for href, stored in self.objects.items():
             if stored.owner == user and uid in uids_of(stored.jcal):
-                item = {"_links": {"self": {"href": href}}, "etag": '"1"', "data": stored.jcal}
+                item: dict[str, Any] = {"_links": {"self": {"href": href}}, "data": stored.jcal}
+                if not self.no_etags:
+                    item["etag"] = event_etag(stored.jcal)
                 return httpx.Response(200, json={"_embedded": {"dav:item": [item]}})
         return httpx.Response(404)
 
@@ -601,7 +614,13 @@ class FakeCalendar:
 
     def _write(self, request: httpx.Request, user: str | None) -> httpx.Response:
         href = request.url.path.removeprefix("/dav")
+        if self.before_write is not None:
+            self.before_write()
         stored = self.objects.get(href)
+        # esn-sabre writes over what it holds only when it still holds what the ETag names
+        expected = request.headers.get("if-match")
+        if expected is not None and (stored is None or event_etag(stored.jcal) != expected):
+            return httpx.Response(412)
         # A new event goes in the caller's default calendar, whose id esn-sabre makes their own
         default_calendar = f"/calendars/{user}/{user}"
         if stored is None and user is not None and posixpath.dirname(href) == default_calendar:

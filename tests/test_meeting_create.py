@@ -233,3 +233,15 @@ async def test_a_meeting_added_since_the_preview_is_not_called_again(
     assert response.status_code == 409
     assert response.json()["code"] == "changed_since_preview"
     assert len(boundary.calendar.writes) == 1
+
+
+async def test_a_preview_names_twenty_people_of_long_addresses_each(client: AsyncClient) -> None:
+    # The owner allows mails to each of them: none may hide behind "and 3 others"
+    long = [f"{n:02}{'x' * 167}@{'d' * 8}.example.com" for n in range(20)]
+    assert all(len(address) == 190 for address in long)
+
+    response = await create(client, asking_preview("en"), **REVIEW | {"attendees": long})
+
+    told, _ = preview_of(response)
+    assert all(f"<{address}>" in told for address in long)
+    assert "others" not in told

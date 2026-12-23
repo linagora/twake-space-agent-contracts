@@ -230,6 +230,7 @@ async def test_the_contract_is_described_for_agents(client: AsyncClient) -> None
         "create_event": ["calendar.event.create.v1"],
         "find_meeting_slots": ["calendar.availability.read.v1"],
         "create_meeting": ["calendar.meeting.create.v1"],
+        "add_meeting_attendees": ["calendar.meeting.invite.v1"],
         "list_rooms": ["chat.rooms.read.v1"],
         "read_room": ["chat.rooms.read.v1"],
         "list_room_members": ["chat.members.read.v1"],
@@ -404,6 +405,7 @@ WRITES_NAMED = {
         "decline_invitation": ("decline", "refuser"),
         "create_event": ("add events", "ajouter des événements"),
         "create_meeting": ("call meetings", "convoquer des réunions"),
+        "add_meeting_attendees": ("invite people to them", "y inviter des gens"),
     },
     "tasks": {
         "open_boards": ("open your boards", "ouvrir tes tableaux"),
@@ -551,6 +553,7 @@ async def test_the_writes_that_tell_what_they_would_do_declare_it(client: AsyncC
         "decline_invitation": ("post", True),
         "create_event": ("post", True),
         "create_meeting": ("post", True),
+        "add_meeting_attendees": ("post", True),
         "create_reply_draft": ("post", True),
         "move_email": ("post", True),
         "archive_email": ("post", True),
@@ -731,6 +734,23 @@ async def test_calling_a_meeting_is_a_high_risk_write_with_a_whole_and_closed_bo
     assert sorted(schema["required"]) == ["attendees", "end", "start", "title"]
     assert schema["properties"]["attendees"]["minItems"] == 1
     assert schema["properties"]["attendees"]["maxItems"] == 20
+    assert schema["additionalProperties"] is False
+
+
+async def test_inviting_more_people_is_a_high_risk_write_with_a_whole_and_closed_body(
+    client: AsyncClient,
+) -> None:
+    # It mails other people, outsiders too, as calling the meeting does
+    document = (await client.get("/openapi.json")).json()
+
+    invite = document["paths"]["/contracts/v1/calendar/meetings/attendees"]["post"]
+    schema = invite["requestBody"]["content"]["application/json"]["schema"]
+
+    assert invite["x-twake-risk"] == "high"
+    assert "$ref" not in json.dumps(schema)
+    assert sorted(schema["properties"]) == ["attendees", "uid"]
+    assert sorted(schema["required"]) == ["attendees", "uid"]
+    assert schema["properties"]["attendees"]["maxItems"] == 10
     assert schema["additionalProperties"] is False
 
 

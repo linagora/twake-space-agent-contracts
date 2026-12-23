@@ -46,6 +46,9 @@ from twake_space_agent_contracts.text import EMAIL
 
 MOST_ATTENDEES = 20
 LONGEST_EMAIL = 320
+# What the people a meeting invites take of its preview at most: the owner allows mails to them,
+# so ten addresses of the longest fit whole, and twenty of 190 characters
+WHO_ROOM = BUDGET * 2 // 3
 # The namespace of the UIDs of the meetings the contract adds: the same meeting, asked for again,
 # gets the same UID
 UID_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:twake:contracts:calendar.meeting.create.v1")
@@ -149,7 +152,8 @@ _WORDS: dict[Language, _Words] = {
 
 
 def _who(addresses: list[str], language: Language) -> str:
-    return people([(None, address) for address in addresses], len(addresses), language)
+    named = [(None, address) for address in addresses]
+    return people(named, len(addresses), language, most=len(addresses), room=WHO_ROOM)
 
 
 def _inviting(

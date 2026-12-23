@@ -261,16 +261,23 @@ _WORDS: dict[Language, _Words] = {
 }
 
 
-def people(persons: Sequence[tuple[str | None, str | None]], total: int, language: Language) -> str:
+def people(
+    persons: Sequence[tuple[str | None, str | None]],
+    total: int,
+    language: Language,
+    *,
+    most: int = MOST_PEOPLE,
+    room: int = PEOPLE_SIZE,
+) -> str:
     """People, by their names and addresses, as a summary names them: the first ones, ten at most
-    and as many as fit in what a list of people takes of the summary, then how many others there
-    are of the total."""
+    unless told otherwise, and as many as fit in what a list of people takes of the summary, then
+    how many others there are of the total."""
     named: list[str] = []
-    for name, address in persons[:MOST_PEOPLE]:
+    for name, address in persons[:most]:
         found = person(name, address, language)
         if found is None:
             continue
-        if shown_size(", ".join([*named, found])) > PEOPLE_SIZE:
+        if shown_size(", ".join([*named, found])) > room:
             break
         named.append(found)
     others = total - len(named)
