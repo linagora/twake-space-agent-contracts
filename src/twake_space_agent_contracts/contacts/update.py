@@ -73,8 +73,8 @@ def router(contacts: Contacts, caller: CallerDependency) -> APIRouter:
         after = Card(book, card.name, changed(card.jcard, fields))
         # Refused before the owner is asked: Contacts would not take it
         sent(after.jcard)
-        # What the owner allows: the contact as it is. The proxy of the side service forwards
-        # no If-Match: the card just read is the one checked, and written over at once
+        # What the owner allows: the contact as it is. The write sends no If-Match: the card just
+        # read is the one checked, and written over at once
         digest = digest_of(book.book_id, contact_id, card.jcard)
         before = fields_of(card.jcard)[0]
         if preview.asked:

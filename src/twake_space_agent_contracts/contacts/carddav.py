@@ -2,7 +2,8 @@
 books of esn-sabre, in its JSON dialect of CardDAV, behind the side service's /dav proxy, and the
 side service's search across several of them.
 
-The proxy forwards neither If-Match nor If-None-Match: no write of a card can be conditional."""
+The proxy forwards If-Match and If-None-Match since the side service's 2.5.0, but no write of a
+card sends them yet: each follows its read at once."""
 
 import base64
 import binascii
@@ -503,8 +504,8 @@ class Contacts:
         return Card(book, card_name, jcard)
 
     async def put(self, user: User, card: Card) -> None:
-        """Writes the card at its place, a new one or in place of the one there. The proxy
-        forwards no If-Match: the write cannot be conditional, so it follows the read at once."""
+        """Writes the card at its place, a new one or in place of the one there, without
+        If-Match: the write follows the read at once."""
         response = await self._request(
             user,
             "PUT",
@@ -519,9 +520,8 @@ class Contacts:
             raise too_large()
 
     async def delete(self, user: User, card: Card) -> bool:
-        """Deletes the card, for good: esn-sabre keeps no trash. The proxy forwards no If-Match:
-        the delete cannot be conditional, so it follows the read at once. False when the book no
-        longer holds the card."""
+        """Deletes the card, for good: esn-sabre keeps no trash. Without If-Match, the delete
+        follows the read at once. False when the book no longer holds the card."""
         path = _card_path(card.book, card.name)
         response = await self._request(user, "DELETE", path, passing=frozenset({403, 404}))
         if response.status_code == 403:

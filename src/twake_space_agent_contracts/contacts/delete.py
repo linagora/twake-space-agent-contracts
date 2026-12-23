@@ -47,8 +47,8 @@ def router(contacts: Contacts, caller: CallerDependency) -> APIRouter:
         card = await contacts.contact(user, book, contact_id)
         if card is None:
             raise contact_not_found(book_id, contact_id)
-        # What the owner allows: the contact as it is. The proxy of the side service forwards
-        # no If-Match: the card just read is the one checked, and deleted at once
+        # What the owner allows: the contact as it is. The delete sends no If-Match: the card just
+        # read is the one checked, and deleted at once
         digest = digest_of(book.book_id, contact_id, card.jcard)
         if preview.asked:
             text, _ = fields_of(card.jcard)
