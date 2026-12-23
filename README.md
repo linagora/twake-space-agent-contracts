@@ -35,8 +35,8 @@ Before an assistant first reads in an application, and before it first writes th
       "fr": "voir tes créneaux libres et occupés et lire tes événements, privés compris, dans tes agendas, et trouver quand toi et d'autres êtes libres"
     },
     "write": {
-      "en": "accept or decline the invitations you received, even for a whole series, which tells their organizer, add events to your calendar, and call meetings, which emails an invitation to everyone invited",
-      "fr": "accepter ou refuser les invitations reçues, même pour toute une série, ce qui prévient leur organisateur, ajouter des événements à ton agenda, et convoquer des réunions, ce qui invite chacun par mail"
+      "en": "accept or decline invitations, even for a whole series, which tells their organizer, add events, and call meetings or invite people to them, which emails an invitation to each one invited",
+      "fr": "accepter ou refuser les invitations, même pour toute une série, ce qui prévient l'organisateur, ajouter des événements, et convoquer des réunions ou y inviter des gens, ce qui invite chacun par mail"
     }
   }
 }
@@ -206,7 +206,24 @@ Calls a meeting: adds it to the user's default calendar, as its organizer, and i
 - The service writes the meeting in jCal as `create_event` does, with the user as `ORGANIZER` and as chair, and each attendee `NEEDS-ACTION` with `RSVP`. esn-sabre sends the invitations, and Calendar mails every attendee, those outside the user's organization too: the description says so.
 - The UID comes from the user, the title, the times and the people, as a UUID v5, and a call made again is handled as for `create_event`: 200 with the meeting when the calendar holds it as asked, `event_exists` when it holds it with other details, and nobody is mailed twice.
 - It is a high-risk write (`x-twake-risk: high`): it mails other people, so the owner confirms each call.
-- It tells what it would do ([Previews](#previews)): whom it invites, ten at most by their addresses, the title, when it takes place in the user's time zone, where it is and what it is for, and that each is mailed an invitation; for a meeting the same call added already, that nothing is sent. The digest covers the meeting, by its UID, the zone it is written in, and the meeting as the calendar holds it, if at all.
+- It tells what it would do ([Previews](#previews)): whom it invites, by their addresses, each of them as long as they take two thirds of the summary at most, as twenty addresses of 190 characters do, the title, when it takes place in the user's time zone, where it is and what it is for, and that each is mailed an invitation; for a meeting the same call added already, that nothing is sent. The digest covers the meeting, by its UID, the zone it is written in, and the meeting as the calendar holds it, if at all.
+
+### `calendar.meeting.invite.v1`
+
+Invites more people to a meeting the user organizes: Calendar mails those people alone.
+
+| Operation | Request | Answer |
+|---|---|---|
+| `add_meeting_attendees` | `POST /contracts/v1/calendar/meetings/attendees` `{"uid", "attendees"}` | `{"uid", "added", "attendees"}` |
+
+- `uid` names the meeting, as `create_meeting` and `list_calendar_events` give it. It comes in the body, as for `accept_invitation`: a UID may hold slashes, which one segment of a path cannot hold through the gateway. `attendees` lists 1 to 10 emails, checked as for `create_meeting`: each an address (`invalid_email`), lowercased and counted once, the user's own refused. The body takes no other field.
+- The service finds the meeting with the JSON `REPORT` of esn-sabre on `{"uid"}`, in the calendars the user owns alone, as `read_calendar_event` does: no copy answers `event_not_found`. The user must organize it (`not_organizer`): an invitation they received, and an event nobody organizes, which invites nobody, are refused. The organizer is compared with the user's email, lowercased: a meeting whose `ORGANIZER` is another address of theirs, such as an alias, is refused too, which they then change in Calendar. A cancelled meeting is refused (`meeting_cancelled`), and so is one that repeats or holds several occurrences of a series (`recurring_meeting`), which the user changes in Calendar.
+- The people it does not invite yet are added to its `ATTENDEE`s as `create_meeting` writes them, `NEEDS-ACTION` with `RSVP`, its `DTSTAMP` is set to now, and the meeting is put back in jCal. Nothing else changes: no other attendee's answer, nor its `SEQUENCE`, which iCalendar raises for a change of time or of repetition, not of attendees.
+- esn-sabre sends the meeting to its attendees, and the side service mails those who were not invited before and no other: it mails an attendee who was only when the title, location, description or times changed ([`CalendarDiffCalculator.java`](https://github.com/linagora/twake-calendar-side-service/blob/370f4721d114165cac80bc08f79a8664f72cfd72/calendar-amqp/src/main/java/com/linagora/calendar/amqp/CalendarDiffCalculator.java#L150-L170) in 2.7.1, l. 150-170).
+- A person the meeting invites already is left as they are. When it invites them all, the call writes nothing and mails nobody, and answers `added` empty. So does a call made again after a `502` whose write Calendar kept, but only once the owner is shown a new preview: the meeting changed, so the call they allowed before answers `changed_since_preview`.
+- The write is conditional: the service sends the ETag esn-sabre gave with the meeting as `If-Match`, which the side service forwards since [`c49e7bd`](https://github.com/linagora/twake-calendar-side-service/commit/c49e7bde3f77a5aa06e5501df8a0bd31e163c874), 2.5.0 and later ([`DavProxy.java`](https://github.com/linagora/twake-calendar-side-service/blob/370f4721d114165cac80bc08f79a8664f72cfd72/calendar-rest-api/src/main/java/com/linagora/calendar/restapi/DavProxy.java#L62-L63) in 2.7.1, l. 62-63). A meeting the organizer changes in Calendar between the read and the write is answered `event_changed`, nothing written or sent, and the call can be made again. A side service that drops the header writes over that change, and a meeting esn-sabre gives without its ETag is written unconditionally, with a warning in the log.
+- It is a high-risk write (`x-twake-risk: high`): it mails other people, so the owner confirms each call.
+- It tells what it would do ([Previews](#previews)): whom it invites, by their addresses, to which meeting, when it takes place in the user's time zone, the people it invites already, to whom nothing is sent, and that each new one is mailed an invitation; when it invites them all, that nothing is sent. The digest covers the meeting as the calendar holds it, where it is, and the people asked for: a call made after the meeting changed answers `changed_since_preview`.
 
 ### Chat, as the user
 
@@ -738,6 +755,7 @@ When the harness asks an owner about a write, for a first use, a high-risk write
 | `create_file` | the file's name, type and size, its folder and its content | the folder, where it is |
 | `create_event` | the event's title, when it takes place, in the user's time zone, whether it leaves them free, where it is and what it is for; or that it is in their calendar already | the event, by its UID, the zone it is written in, and the event as the calendar holds it, if at all |
 | `create_meeting` | whom the meeting invites, its title, when it takes place, in the user's time zone, where it is, what it is for, and that each is mailed an invitation; or that it is in their calendar already | the meeting, by its UID, the zone it is written in, and the meeting as the calendar holds it, if at all |
+| `add_meeting_attendees` | whom it invites to which meeting, when it takes place, in the user's time zone, who it invites already, and that each new one is mailed an invitation; or that nothing is sent | the meeting as the calendar holds it, where it is, and the people asked for |
 | `create_contact` | each field of the contact, its note whole when it fits; or that it is in the address book already | the contact, by its UID, as the address book holds it, if at all |
 | `update_contact` | each field it changes, as it would be and as it was, what it removes named as such | the contact as it is |
 | `delete_contact` | that the contact goes for good, and each field it holds | the contact as it is |
@@ -767,6 +785,7 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem (`a
 | 403 | `needs_an_account` | the user's API token of Space is not one of a person's account, such as a token of the organization, for which Space creates no space |
 | 403 | `not_space_admin` | the user is not an admin of the space, whose admins alone rename it and change its members |
 | 404 | `invitation_not_found` | no invitation to an event of this UID was sent to the user: their calendars have no copy of the event, their copy does not list them as an attendee, or they organize it |
+| 404 | `event_not_found` | the calendars the user owns hold no event of this UID, or no occurrence of this recurrence ID |
 | 404 | `calendar_user_not_found` | Calendar has no user with the user's email |
 | 404 | `person_not_found` | Calendar has no user with an email `find_meeting_slots` is given, whose free/busy it cannot read |
 | 404 | `chat_account_not_found` | Chat has no account for the user's email |
@@ -795,6 +814,10 @@ Every error is an [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem (`a
 | 409 | `file_encrypted` | the file is encrypted on the user's devices, or the document is protected by a password |
 | 409 | `file_blocked` | the antivirus of the user's Drive blocks the file |
 | 409 | `folder_shared` | the folder is shared with other people, or lies in a shared folder |
+| 409 | `not_organizer` | the user does not organize the meeting: an invitation they received, or an event nobody organizes |
+| 409 | `event_changed` | the event changed in Calendar while the call wrote it, as its ETag tells: nothing was written or sent |
+| 409 | `meeting_cancelled` | the meeting is cancelled |
+| 409 | `recurring_meeting` | the meeting repeats, or holds several occurrences of a series, which the user changes in Calendar |
 | 409 | `event_exists` | the user's calendar has an event of this title at these times already, with other details: nothing was changed |
 | 409 | `name_taken` | a file or folder of that name is already in the folder |
 | 409 | `quota_exceeded` | the user's Drive has no room left for the file |

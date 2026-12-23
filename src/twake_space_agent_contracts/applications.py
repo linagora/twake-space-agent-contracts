@@ -20,6 +20,7 @@ from twake_space_agent_contracts import (
     freebusy,
     invitations,
     meeting_create,
+    meeting_invite,
     projects,
     task_comments,
     task_reads,
@@ -95,6 +96,7 @@ def _calendar(context: Context) -> list[APIRouter]:
         event_create.router(calendar, context.caller),
         availability.router(calendar, context.caller, context.now),
         meeting_create.router(calendar, context.caller),
+        meeting_invite.router(calendar, context.caller),
     ]
 
 
@@ -211,12 +213,12 @@ APPLICATIONS = (
             " tes agendas, et trouver quand toi et d'autres êtes libres",
         ),
         write=Words(
-            en="accept or decline the invitations you received, even for a whole series, which"
-            " tells their organizer, add events to your calendar, and call meetings, which emails"
-            " an invitation to everyone invited",
-            fr="accepter ou refuser les invitations reçues, même pour toute une série, ce qui"
-            " prévient leur organisateur, ajouter des événements à ton agenda, et convoquer des"
-            " réunions, ce qui invite chacun par mail",
+            en="accept or decline invitations, even for a whole series, which tells their"
+            " organizer, add events, and call meetings or invite people to them, which emails an"
+            " invitation to each one invited",
+            fr="accepter ou refuser les invitations, même pour toute une série, ce qui prévient"
+            " l'organisateur, ajouter des événements, et convoquer des réunions ou y inviter des"
+            " gens, ce qui invite chacun par mail",
         ),
         routers=_calendar,
     ),

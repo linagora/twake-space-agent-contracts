@@ -2,6 +2,7 @@
 
 import copy
 import json
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from twake_space_agent_contracts.zones import (
     zone_named,
 )
 
+_log = logging.getLogger(__name__)
 # How esn-sabre (2.4.6 and later) writes UTC times in its JSON free/busy
 SABRE_TIME = "%Y%m%dT%H%M%SZ"
 # The properties of an event that repeats
@@ -330,6 +332,8 @@ class CalendarEvent:
 
     href: str
     jcal: list[Any]
+    etag: str | None = None
+    """The ETag esn-sabre gave with it, if any: what it holds at its href, as read."""
 
     @property
     def calendar(self) -> str:
@@ -710,6 +714,36 @@ class CalendarEvent:
                     prop[1]["partstat"] = partstat
         return CalendarEvent(self.href, jcal)
 
+    def inviting(self, addresses: Sequence[str], now: datetime) -> "CalendarEvent":
+        """The event with those people among its attendees too, each asked to answer, stamped
+        now, as the organizer's change is, and nothing else changed."""
+        jcal = copy.deepcopy(self.jcal)
+        for component in jcal[2]:
+            if component[0] == "vevent":
+                props = [prop for prop in component[1] if prop[0] != "dtstamp"]
+                component[1][:] = [*props, stamp_of(now), *map(invitee, addresses)]
+        return CalendarEvent(self.href, jcal, self.etag)
+
+
+def stamp_of(moment: datetime) -> list[Any]:
+    """The DTSTAMP of an event written at that time, in jCal."""
+    return ["dtstamp", {}, "date-time", formatted(moment.astimezone(UTC), JCAL_TIME) + "Z"]
+
+
+def invitee(address: str) -> list[Any]:
+    """The ATTENDEE of a person a meeting invites, in jCal, asked to answer."""
+    return [
+        "attendee",
+        {
+            "partstat": "NEEDS-ACTION",
+            "role": "REQ-PARTICIPANT",
+            "rsvp": "TRUE",
+            "cutype": "INDIVIDUAL",
+        },
+        "cal-address",
+        f"mailto:{address}",
+    ]
+
 
 def new_event(
     uid: str,
@@ -753,20 +787,7 @@ def new_event(
                 "cal-address",
                 f"mailto:{organizer}",
             ],
-            *(
-                [
-                    "attendee",
-                    {
-                        "partstat": "NEEDS-ACTION",
-                        "role": "REQ-PARTICIPANT",
-                        "rsvp": "TRUE",
-                        "cutype": "INDIVIDUAL",
-                    },
-                    "cal-address",
-                    f"mailto:{address}",
-                ]
-                for address in attendees
-            ),
+            *(invitee(address) for address in attendees),
         ]
         if organizer is not None
         else []
@@ -804,19 +825,22 @@ def _reported(found: Any, what: str) -> list[CalendarEvent]:
     are checked; any other form is a problem, which names what was asked for."""
     try:
         items = [
-            (item["_links"]["self"]["href"], item["data"])
+            (item["_links"]["self"]["href"], item["data"], item.get("etag"))
             for item in found["_embedded"]["dav:item"]
         ]
-    except (KeyError, TypeError) as error:
+    except (AttributeError, KeyError, TypeError) as error:
         raise _unavailable(f"Calendar gave {what} in an unexpected form.") from error
-    for href, jcal in items:
+    for href, jcal, _ in items:
         if not (
             isinstance(href, str)
             and _is_component(jcal)
             and all(_is_component(component) for component in jcal[2])
         ):
             raise _unavailable(f"Calendar gave {what} in an unexpected form.")
-    return [CalendarEvent(href, jcal) for href, jcal in items]
+    return [
+        CalendarEvent(href, jcal, etag if isinstance(etag, str) else None)
+        for href, jcal, etag in items
+    ]
 
 
 class Calendar:
@@ -841,6 +865,15 @@ class Calendar:
             response.raise_for_status()
             return response
         except httpx.HTTPStatusError as error:
+            # Only a write that sends If-Match is answered so
+            if error.response.status_code == 412:
+                raise Problem(
+                    status=409,
+                    code="event_changed",
+                    title="Event changed",
+                    detail="The event changed in Calendar while the call wrote it: nothing was"
+                    " written or sent. Call again to act on it as it is now.",
+                ) from error
             if error.response.status_code in (401, 403):
                 raise _calendar_problem(
                     "calendar_refused",
@@ -1071,7 +1104,9 @@ class Calendar:
             raise unconfirmed or _unavailable("Calendar did not keep the event it was given.")
         return added
 
-    async def _put(self, user: User, event: CalendarEvent) -> None:
+    async def _put(
+        self, user: User, event: CalendarEvent, headers: dict[str, str] | None = None
+    ) -> None:
         """Puts the event at its href, a new one or in place of the one there."""
         await self._request(
             user,
@@ -1080,11 +1115,19 @@ class Calendar:
             content=json.dumps(event.jcal),
             # As the Calendar web app sends jCal: esn-sabre reads jCal from a body that starts
             # with "[", whatever this header says
-            headers={"Content-Type": "text/calendar; charset=utf-8"},
+            headers={"Content-Type": "text/calendar; charset=utf-8"} | (headers or {}),
         )
 
     async def save_event(self, user: User, event: CalendarEvent) -> None:
-        """Writes the event back in its place, and esn-sabre tells the organizer of a changed
-        participation. The side service does not forward If-Match: the write cannot be
-        conditional, so it follows the read at once."""
+        """Writes the event back in its place, whatever Calendar holds there by then, so it
+        follows the read at once; esn-sabre tells the organizer of a changed participation."""
         await self._put(user, event)
+
+    async def replace_event(self, user: User, event: CalendarEvent) -> None:
+        """Writes the event back in its place only while Calendar holds there what was read, by
+        the ETag esn-sabre gave with it, which the side service forwards as If-Match: event_changed
+        otherwise. An event read without an ETag is written as save_event writes it, which the log
+        tells."""
+        if event.etag is None:
+            _log.warning("Calendar gave %s without an ETag: written unconditionally", event.href)
+        await self._put(user, event, {"If-Match": event.etag} if event.etag else None)
