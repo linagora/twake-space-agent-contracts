@@ -712,7 +712,7 @@ class CalendarEvent:
             for prop in component[1]:
                 if _is_attendee(prop, email):
                     prop[1]["partstat"] = partstat
-        return CalendarEvent(self.href, jcal)
+        return CalendarEvent(self.href, jcal, self.etag)
 
     def inviting(self, addresses: Sequence[str], now: datetime) -> "CalendarEvent":
         """The event with those people among its attendees too, each asked to answer, stamped
@@ -1118,16 +1118,12 @@ class Calendar:
             headers={"Content-Type": "text/calendar; charset=utf-8"} | (headers or {}),
         )
 
-    async def save_event(self, user: User, event: CalendarEvent) -> None:
-        """Writes the event back in its place, whatever Calendar holds there by then, so it
-        follows the read at once; esn-sabre tells the organizer of a changed participation."""
-        await self._put(user, event)
-
     async def replace_event(self, user: User, event: CalendarEvent) -> None:
         """Writes the event back in its place only while Calendar holds there what was read, by
         the ETag esn-sabre gave with it, which the side service forwards as If-Match: event_changed
-        otherwise. An event read without an ETag is written as save_event writes it, which the log
-        tells."""
+        otherwise. An event read without an ETag is written over whatever Calendar holds then,
+        which the log tells. esn-sabre then tells the organizer, or the attendees, of what
+        changed."""
         if event.etag is None:
             _log.warning("Calendar gave %s without an ETag: written unconditionally", event.href)
         await self._put(user, event, {"If-Match": event.etag} if event.etag else None)

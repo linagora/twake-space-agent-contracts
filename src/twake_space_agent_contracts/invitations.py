@@ -215,7 +215,8 @@ async def _answer[Reply: (Answer, Declined)](
         summary = _summary(answered, partstat, zone, preview.language, whole_series=whole_series)
         return preview.answer(summary, digest)
     preview.check(digest)
-    await calendar.save_event(user, answered)
+    # Conditional, so that the organizer's change esn-sabre delivers to the copy meanwhile is kept
+    await calendar.replace_event(user, answered)
     return reply.model_validate({"uid": invitation.uid, "partstat": partstat})
 
 
@@ -241,7 +242,9 @@ def _accept(calendar: Calendar, caller: CallerDependency, now: Callable[[], date
             "accepted as an invitation that does not repeat. A cancelled invitation is refused "
             "with invitation_cancelled, and one already accepted wherever the call would accept "
             "it, or whose occurrences are each over or cancelled, with nothing_to_answer: the "
-            f'organizer would not be told. Example: body={{"uid": "{EXAMPLE_UID}"}}.'
+            "organizer would not be told. One the organizer changes while the call writes is "
+            "refused with event_changed, and the call can be made again. "
+            f'Example: body={{"uid": "{EXAMPLE_UID}"}}.'
         ),
         response_model=Answer,
         # The user's own answer, though Calendar tells the organizer: the owner's consent to write
@@ -283,7 +286,8 @@ def _decline(
             "rest of its series is declined as an invitation that does not repeat. A cancelled "
             "invitation is refused with invitation_cancelled, and one already declined wherever "
             "the call would decline it, or whose occurrences are each over or cancelled, with "
-            "nothing_to_answer: the organizer would not be told. "
+            "nothing_to_answer: the organizer would not be told. One the organizer changes while "
+            "the call writes is refused with event_changed, and the call can be made again. "
             f'Example: body={{"uid": "{EXAMPLE_UID}"}}.'
         ),
         response_model=Declined,

@@ -832,8 +832,9 @@ class FakeAddressBook:
 
 class FakeContacts:
     """Twake Contacts, as the Calendar side service gives it to the contracts: esn-sabre's address
-    books behind the side service's /dav proxy, which acts as the bearer and forwards neither
-    If-Match nor If-None-Match, and the side service's search across several address books.
+    books behind the side service's /dav proxy, which acts as the bearer, and the side service's
+    search across several address books. The contracts send a card neither If-Match nor
+    If-None-Match.
 
     The fake answers JSON when Accept lists application/json, or for a card
     application/vcard+json, in jCard of vCard 4.0. It takes a card in jCard, a body that starts

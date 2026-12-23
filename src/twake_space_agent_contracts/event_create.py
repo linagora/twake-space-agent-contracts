@@ -351,7 +351,7 @@ def router(calendar: Calendar, caller: CallerDependency) -> APIRouter:
         if not title:
             raise invalid_request("title: An event's title cannot be blank.")
         _check_period(new)
-        # The proxy of the side service drops If-None-Match: the event is looked for first, so that
+        # The write sends no If-None-Match: the event is looked for first, so that
         # a call made again neither adds it twice nor writes over what the user changed since
         uid = _uid(user.email, title, new.start, new.end)
         user_id = await calendar.user_id(user)

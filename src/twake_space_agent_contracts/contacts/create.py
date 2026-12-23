@@ -142,9 +142,8 @@ def router(contacts: Contacts, caller: CallerDependency) -> APIRouter:
         # Refused before the owner is asked: Contacts would not take it
         sent(card.jcard)
         text, _ = fields_of(card.jcard)
-        # The proxy of the side service forwards no If-None-Match: the contact is looked for
-        # first, so that a call made again neither adds it twice nor writes over what the user
-        # changed since
+        # The write sends no If-None-Match: the contact is looked for first, so that a call made
+        # again neither adds it twice nor writes over what the user changed since
         found = await contacts.card(user, book, card.name)
         if found is not None and fields_of(found.jcard)[0] != text:
             raise contact_exists(

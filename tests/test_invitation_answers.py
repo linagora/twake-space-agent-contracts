@@ -1018,6 +1018,28 @@ async def test_a_cancelled_invitation_is_not_answered(
     assert boundary.calendar.writes == []
 
 
+@pytest.mark.parametrize("operation", OPERATIONS)
+async def test_an_invitation_the_organizer_changes_meanwhile_keeps_their_change(
+    client: AsyncClient, boundary: FakeBoundary, operation: str
+) -> None:
+    # esn-sabre delivers the organizer's change to the user's copy: an answer written over it would
+    # put the old time back in the user's calendar
+    boundary.calendar.objects[HREF] = CalendarObject(MMAUDET_CALENDAR_ID, invitation_a())
+    moved = with_props(
+        invitation_a(),
+        dtstart=["dtstart", {"tzid": "Europe/Paris"}, "date-time", "2026-10-13T18:00:00"],
+    )
+    boundary.calendar.before_write = lambda: boundary.calendar.objects.__setitem__(
+        HREF, CalendarObject(MMAUDET_CALENDAR_ID, moved)
+    )
+
+    response = await answer(client, operation, UID)
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "event_changed"
+    assert boundary.calendar.objects[HREF].jcal == moved
+
+
 CANCELLED_AMONG = [
     pytest.param(series_one_cancelled, id="in a series"),
     pytest.param(series_one_cancelled_amid, id="in a series, before another occurrence"),
